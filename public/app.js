@@ -331,9 +331,9 @@ function bookForm(c) {
 function calendarCard(c) {
   if (ui.calFor !== c.id) Object.assign(ui, { calFor: c.id, dates: null, month: null }) // 새 책이면 고르던 날짜를 비운다
   const mine = S.avail.find((a) => a.user_id === S.me.id)
-  const saved = (mine?.dates ?? []).filter((d) => d > S.today)
+  const saved = (mine?.dates ?? []).filter((d) => d >= S.today)
   ui.dates ??= new Set(saved)
-  const first = addDays(S.today, 1)
+  const first = S.today // 오늘 바로 모이는 것도 고를 수 있다
   const last = addDays(S.today, 90)
   const others = S.avail.filter((a) => a.user_id !== S.me.id && a.confirmed)
   // 처음에는 누군가(나 또는 친구)가 고른 가장 이른 날이 있는 달을 보여 준다.

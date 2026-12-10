@@ -29,7 +29,7 @@ export function unanimous(avail, memberIds, today) {
   const mine = memberIds.map((id) => avail.find((a) => a.user_id === id))
   if (!mine.every((a) => a?.confirmed)) return null
   const sets = mine.map((a) => new Set(a.dates))
-  return [...sets[0]].filter((d) => d > today && sets.every((s) => s.has(d))).sort()
+  return [...sets[0]].filter((d) => d >= today && sets.every((s) => s.has(d))).sort()
 }
 
 // 완독한 순서대로 사람 id. 같은 순간이면 id 가 작은 쪽이 앞 (서버의 ORDER BY finished_at, user_id 와 같다).

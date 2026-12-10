@@ -388,7 +388,7 @@ const POST = {
   async dates({ db, me, body, today, cur }) {
     if (!cur) throw new Oops(409, '아직 이번 책 차례가 열리지 않았어요')
     if (cur.discussion_date) throw new Oops(409, '토론일이 이미 정해졌어요')
-    // 화면은 내일부터 90일 안의 날만 고르게 한다. 서버도 같은 범위의 실제 날짜만 받는다 (지난 날은 조용히 버린다).
+    // 화면은 오늘부터 90일 안의 날만 고르게 한다. 서버도 같은 범위의 실제 날짜만 받는다 (지난 날은 조용히 버린다).
     const last = new Date(Date.parse(`${today}T00:00:00Z`) + 90 * 86400e3).toISOString().slice(0, 10)
     const real = (d) => {
       if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false
@@ -396,7 +396,7 @@ const POST = {
       return !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === d
     }
     if (!Array.isArray(body.dates) || body.dates.length > 120 || !body.dates.every((d) => real(d) && d <= last)) throw new Oops(400, '날짜가 올바르지 않아요')
-    const dates = [...new Set(body.dates)].filter((d) => d > today).sort()
+    const dates = [...new Set(body.dates)].filter((d) => d >= today).sort()
     const confirmed = body.confirmed ? 1 : 0
     if (confirmed && !dates.length) throw new Oops(400, '가능한 날짜를 하루 이상 골라 주세요')
     await db
