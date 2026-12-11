@@ -22,13 +22,24 @@ export function progressNews({ name, userId, book, before, after, first }) {
 }
 
 // decided: 책을 고르는 동안 모두 날짜를 확정해 둬서 책과 함께 정해진 토론일
-export const bookNews = ({ name, book, decided }) => ({
+// kept: 책을 바꾼 경우, 그대로 유지되는 토론일
+export const bookNews = ({ name, book, decided, kept }) => ({
   kind: 'plan',
   tag: `c${book.id}-book`,
-  title: decided ? '📚 이번 책과 토론일이 정해졌어요' : '📚 이번 책이 정해졌어요',
-  body: decided
-    ? `${name}님의 선택: 『${book.title}』 · 토론일 ${fmtDate(decided)}`
-    : `${name}님의 선택: 『${book.title}』. 아직 날짜를 안 골랐다면 모일 수 있는 날을 골라 주세요.`,
+  title: kept ? '📚 이번 책이 바뀌었어요' : decided ? '📚 이번 책과 토론일이 정해졌어요' : '📚 이번 책이 정해졌어요',
+  body: kept
+    ? `${name}님의 새 선택: 『${book.title}』 · 토론일은 그대로 ${fmtDate(kept)}`
+    : decided
+      ? `${name}님의 선택: 『${book.title}』 · 토론일 ${fmtDate(decided)}`
+      : `${name}님의 선택: 『${book.title}』. 아직 날짜를 안 골랐다면 모일 수 있는 날을 골라 주세요.`,
+})
+
+// 고른 책을 다른 책으로 바꾸기 시작했을 때.
+export const rebookNews = ({ name, book }) => ({
+  kind: 'plan',
+  tag: `c${book.id}-book`,
+  title: '🔄 이번 책을 다시 고르고 있어요',
+  body: `${name}님이 『${book.title}』 대신 다른 책을 고르는 중이에요. 정해지면 다시 알려 드릴게요.`,
 })
 
 // 누군가 가능한 날을 확정했을 때.

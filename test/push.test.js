@@ -184,3 +184,10 @@ test('bookNews: 책을 고르는 동안 날짜가 다 모였으면 토론일도 
   assert.match(both.title, /토론일이 정해졌어요/)
   assert.match(both.body, /12월 5일/)
 })
+
+test('bookNews: 책을 바꾸면 바뀌었다고, 토론일은 그대로라고 알린다', () => {
+  const n = bookNews({ name: '토리', book: { id: 3, title: '어린 왕자' }, kept: '2026-12-20' })
+  assert.match(n.title, /바뀌었어요/)
+  assert.match(n.body, /어린 왕자/)
+  assert.match(n.body, /그대로 12월 20일/)
+})

@@ -5,7 +5,7 @@ import { askBook, BOOK_CAT, INTRO_CAT } from './ask.js'
 import { hashPassword, verifyPassword, newToken, sha256 } from './auth.js'
 import { searchBooks, lookupBook, bookIntro } from './books.js'
 import { newVapidKeys, sendPush, isPushEndpoint } from './push.js'
-import { progressNews, bookNews, datesNews, rescheduleNews, reopenNews, questionNews, rolloverNews, reminderNews, nudgeNews } from './news.js'
+import { progressNews, bookNews, rebookNews, datesNews, rescheduleNews, reopenNews, questionNews, rolloverNews, reminderNews, nudgeNews } from './news.js'
 
 const COLORS = ['peach', 'mint', 'sky', 'lemon', 'lilac', 'rose']
 const GENRES = ['fiction', 'nonfiction', 'essay']
@@ -379,8 +379,24 @@ const POST = {
     await db.batch(stmts)
     if (cur.title) return null // 고칠 때는 알리지 않는다
     // 책을 고르는 동안 모두 날짜를 확정해 뒀다면 지금 토론일이 정해진다.
+    // 책을 바꾸는 중이었으면 토론일은 이미 있어서 그대로 둔다.
     const { decided } = await decideDate(db, { ...cur, title }, today)
-    return bookNews({ name: me.name, book: { id: cur.id, title }, decided })
+    return bookNews({ name: me.name, book: { id: cur.id, title }, decided, kept: cur.discussion_date })
+  },
+
+  // 고른 책을 다른 책으로 바꾼다. 책 고를 차례인 사람만, 토론하기 전에만 된다.
+  // 이 책에 쌓인 진도·기록·토론 카드는 새 책과 맞지 않으므로 지우고, 토론일과 고른 날짜는 그대로 둔다.
+  async rebook({ db, me, today, cur }) {
+    needBook(cur)
+    if (cur.picker_id !== me.id) throw new Oops(403, '책을 고른 사람만 바꿀 수 있어요')
+    if (cur.discussion_date && cur.discussion_date <= today) throw new Oops(409, '토론일이 지나서 책을 바꿀 수 없어요')
+    await db.batch([
+      db.prepare('DELETE FROM progress WHERE cycle_id = ?').bind(cur.id),
+      db.prepare('DELETE FROM notes WHERE cycle_id = ?').bind(cur.id),
+      db.prepare('DELETE FROM questions WHERE cycle_id = ?').bind(cur.id),
+      db.prepare('UPDATE cycles SET title = NULL, author = NULL, pages = NULL, genre = NULL, hero = NULL, reason = NULL WHERE id = ?').bind(cur.id),
+    ])
+    return rebookNews({ name: me.name, book: cur })
   },
 
   // 가능한 날짜를 저장한다. 전원이 확정했고 겹치는 날이 있으면 그중 하루를 뽑아 토론일로 정한다.
@@ -431,7 +447,7 @@ const POST = {
   // 방금 넘어간 것을 되돌린다. 토론을 못 했는데 날짜가 지나 책이 넘어가 버렸을 때 쓴다.
   // 새 책이 아직 안 정해진 동안에만 된다: 빈 새 사이클을 지우고 이전 책을 다시 열어 날짜부터 다시 정한다.
   async reopen({ db, me, cur }) {
-    if (cur.title) throw new Oops(409, '새 책이 이미 정해져서 되돌릴 수 없어요')
+    if (cur.title || cur.discussion_date) throw new Oops(409, '새 책이 이미 정해져서 되돌릴 수 없어요') // 토론일이 있으면 책을 바꾸는 중이다
     const prev = await db.prepare('SELECT * FROM cycles WHERE closed = 1 ORDER BY id DESC LIMIT 1').first()
     if (!prev) throw new Oops(409, '되돌릴 지난 책이 없어요')
     // 세 문장 모두 "이전 책이 아직 마감 상태일 때만" 일한다. 같은 요청이 동시에 두 번 들어와도 한 번만 되돌려진다.

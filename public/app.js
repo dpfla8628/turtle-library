@@ -279,9 +279,12 @@ function homeView() {
       (mine
         ? `<section class="card"><p class="eyebrow">${nth} · 내가 고를 차례</p><h2>이번에 함께 읽을 책을 골라 주세요</h2>${finder()}${bookForm()}</section>`
         : `<section class="card center"><p class="eyebrow">${nth}</p><h2>${esc(picker.name)}님이 책을 고르는 중이에요</h2>
-           <p class="soft">책이 정해지면 여기에 나타나요. 그동안 아래 달력에서 다음 모임 날짜를 골라 주세요 🐢</p></section>`) +
-      calendarCard(c) +
-      (previous ? `<p class="center"><button class="link" data-act="reopen">지난 토론을 아직 못 했나요? 되돌리기</button></p>` : '')
+           <p class="soft">책이 정해지면 여기에 나타나요.${c.discussion_date ? '' : ' 그동안 아래 달력에서 다음 모임 날짜를 골라 주세요'} 🐢</p></section>`) +
+      // 책을 바꾸는 중이면 토론일은 이미 정해져 있다.
+      (c.discussion_date
+        ? `<p class="center soft">토론일은 그대로 ${fmtDate(c.discussion_date)}이에요</p>`
+        : calendarCard(c)) +
+      (previous && !c.discussion_date ? `<p class="center"><button class="link" data-act="reopen">지난 토론을 아직 못 했나요? 되돌리기</button></p>` : '')
     )
   h += `<section class="card book">
     ${cover(c.title)}
@@ -290,7 +293,7 @@ function homeView() {
       <h2>${esc(c.title)}</h2>
       <p class="soft">${[c.author, `${c.pages}쪽`, GENRE[c.genre]].filter(Boolean).map(esc).join(' · ')}</p>
       ${why(c)}
-      ${mine ? `<button class="link" data-act="edit-book">책 정보 고치기</button>` : ''}
+      ${mine ? `<span class="row"><button class="link" data-act="edit-book">책 정보 고치기</button>${['scheduling', 'reading'].includes(phase) ? '<button class="link" data-act="rebook">다른 책으로 바꾸기</button>' : ''}</span>` : ''}
     </div>
   </section>`
   h += phase === 'scheduling' ? calendarCard(c) : ddayCard(c, phase)
@@ -918,6 +921,13 @@ const actions = {
 
   // 책 · 날짜
   'edit-book': () => openSheet(`<h2>책 정보 고치기</h2>${bookForm(cur())}`),
+  rebook: () =>
+    confirmSheet(
+      '다른 책으로 바꿀까요?',
+      `『${esc(cur().title)}』 대신 새 책을 골라요. 토론일은 그대로 두고, 이 책에 남긴 진도·기록·토론 카드는 지워져요.`,
+      '바꾸기',
+      () => act('rebook', {}, '새 책을 골라 주세요'),
+    ),
   month(el) {
     const [y, m] = ui.month.split('-').map(Number)
     ui.month = new Date(Date.UTC(y, m - 1 + Number(el.dataset.d), 1)).toISOString().slice(0, 7)
