@@ -7,7 +7,7 @@
 **느릿느릿, 한 달에 한 권.**<br>
 친구들과 같이 읽고, 만나서 이야기하는 작은 독서토론 웹앱
 
-[**📖 사용 가이드**](https://turtle-library.vocaday.workers.dev/guide) · [🐢 앱 열기](https://turtle-library.vocaday.workers.dev)
+[**📖 사용 가이드**](https://turtle-library.pages.dev/guide) · [🐢 앱 열기](https://turtle-library.pages.dev)
 
 <img src="public/guide/01-home.webp" width="250" alt="도서관 화면: 머리띠를 맨 거북이 둘과 왕관 쓴 토끼가 도서관에 서 있다" />&nbsp;
 <img src="public/guide/04-talk.webp" width="250" alt="토론 카드 화면" />&nbsp;
@@ -28,7 +28,7 @@
 
 누구나 첫 화면에서 **새 모임 만들기**로 모임을 열고, **초대 링크**로 친구를 부를 수 있습니다(모임당 최대 6명). 모임마다 책 · 차례 · 기록 · 알림이 따로 돌아갑니다.
 
-설치 없이 폰 브라우저에서 열고 "홈 화면에 추가"하면 앱처럼 씁니다. 처음 쓰는 친구에게는 [사용 가이드](https://turtle-library.vocaday.workers.dev/guide)를 보내 주세요.
+설치 없이 폰 브라우저에서 열고 "홈 화면에 추가"하면 앱처럼 씁니다. 처음 쓰는 친구에게는 [사용 가이드](https://turtle-library.pages.dev/guide)를 보내 주세요.
 
 ## 한 달의 흐름
 
@@ -244,6 +244,7 @@ npm run deploy
 | 비밀번호 재발급 | `node scripts/users.mjs --reset 아이디` 후 같은 방법으로 실행 |
 | 내 PC에서 돌리기 | `npm run db:local` → `--local --file=users.local.sql` → `npm run dev` |
 | 모임 나누기 전 버전에서 올리기 | 백업(`npx wrangler d1 export book-club --remote --output=backup.sql`) → `npx wrangler d1 execute book-club --remote --file=migrations/001-teams.sql` → `npm run db:remote` → `npm run deploy` 순서로. 기존 친구들은 1번 모임이 되고 아이디 · 비밀번호 · 기록이 그대로입니다. **배포를 먼저 하면 앱이 멈춥니다** |
+| 주소 | 앱 본체는 Worker(`turtle-library.vocaday.workers.dev`)이고, 공개 주소 `turtle-library.pages.dev`는 Pages 프로젝트가 서비스 바인딩으로 요청을 그대로 넘긴다(`pages/_worker.js`). 두 주소 모두 동작하지만 로그인과 알림은 주소마다 따로다. main 에 합치면 Actions 가 둘 다 배포한다 |
 | 비밀번호 재설정 링크 전 버전에서 올리기 | `npx wrangler d1 execute book-club --remote --file=migrations/002-password-reset.sql` → `npm run deploy` |
 | 예전 버전에서 올리기 | `cycles` 표에 칸 두 개가 늘었습니다: `npx wrangler d1 execute book-club --remote --command "ALTER TABLE cycles ADD COLUMN hero TEXT; ALTER TABLE cycles ADD COLUMN reason TEXT"` |
 | 테스트 | `npm test` |
