@@ -1,9 +1,9 @@
 # 검은망고 등록 자료
 
 ## ① 서비스 주소
-https://turtle-library.vocaday.workers.dev
+https://turtle-library.pages.dev
 
-사용 가이드: https://turtle-library.vocaday.workers.dev/guide
+사용 가이드: https://turtle-library.pages.dev/guide
 
 ## ② 한 줄 소개
 한 달에 한 권 같이 읽는 친구 모임이 책 고르기부터 토론일 정하기, 읽은 만큼 진화하는 캐릭터, 토론 큐카드까지 한 곳에서 챙기는 독서모임 웹앱
