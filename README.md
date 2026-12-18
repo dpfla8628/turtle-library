@@ -244,6 +244,7 @@ npm run deploy
 | 비밀번호 재발급 | `node scripts/users.mjs --reset 아이디` 후 같은 방법으로 실행 |
 | 내 PC에서 돌리기 | `npm run db:local` → `--local --file=users.local.sql` → `npm run dev` |
 | 모임 나누기 전 버전에서 올리기 | 백업(`npx wrangler d1 export book-club --remote --output=backup.sql`) → `npx wrangler d1 execute book-club --remote --file=migrations/001-teams.sql` → `npm run db:remote` → `npm run deploy` 순서로. 기존 친구들은 1번 모임이 되고 아이디 · 비밀번호 · 기록이 그대로입니다. **배포를 먼저 하면 앱이 멈춥니다** |
+| 비밀번호 재설정 링크 전 버전에서 올리기 | `npx wrangler d1 execute book-club --remote --file=migrations/002-password-reset.sql` → `npm run deploy` |
 | 예전 버전에서 올리기 | `cycles` 표에 칸 두 개가 늘었습니다: `npx wrangler d1 execute book-club --remote --command "ALTER TABLE cycles ADD COLUMN hero TEXT; ALTER TABLE cycles ADD COLUMN reason TEXT"` |
 | 테스트 | `npm test` |
 
@@ -304,6 +305,7 @@ echo "YES24_API_KEY=발급받은키" > .dev.vars   # 내 PC (.dev.vars 는 git �
 - **아침 알림 재시도** — 크론이 하루 실패하면 그날의 전날 · 당일 알림은 건너뜁니다.
 - **나만 보는 메모** — 모든 기록은 모임 친구에게 보입니다(스포일러 가림만 있음).
 - **한 계정으로 여러 모임** — 계정은 모임 하나에만 속합니다. 다른 모임에는 새 계정으로 들어갑니다.
-- **비밀번호 찾기 · 모임 나가기 · 내보내기** — 아직 없습니다. 비밀번호는 운영하는 사람이 `scripts/users.mjs --reset`으로 다시 발급합니다.
+- **이메일로 비밀번호 찾기** — 이메일을 받지 않아서, 비밀번호를 잊으면 같은 모임 친구가 재설정 링크(24시간, 한 번)를 만들어 보내 줍니다. 계정 주인에게는 링크가 만들어졌다는 알림이 갑니다. 모임에 혼자 남은 사람은 운영하는 사람이 `scripts/users.mjs --reset`으로 다시 발급합니다.
+- **모임 나가기 · 내보내기** — 아직 없습니다.
 
 코드 안에서 일부러 단순하게 둔 곳(비밀번호 해시 반복 수, 전체 상태를 한 번에 내려주기, 카드 넘김 애니메이션)은 `ponytail:` 주석에 한계와 바꿀 시점을 적어 두었습니다.

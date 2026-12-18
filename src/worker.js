@@ -16,6 +16,7 @@ const LOCK_MS = 10 * 60e3
 const TEAM_MAX = 6 // 모임 하나의 최대 인원 (캐릭터 색이 여섯 가지)
 const SIGNUPS_PER_HOUR = 30 // 새 모임은 앱 전체에서 한 시간에 이만큼까지 (마구 만들기 방지)
 const USERNAME = /^[a-z0-9_]{2,20}$/ // scripts/users.mjs 와 같은 규칙
+const RESET_MS = 24 * 3600e3 // 비밀번호 재설정 링크가 유효한 시간
 
 class Oops extends Error {
   constructor(status, message) {
@@ -118,6 +119,14 @@ async function api(req, env, url, ctx) {
     return json({ ok: true }, 200, { 'set-cookie': cookie(token, SESSION_MS, secure) })
   }
   if (req.method === 'GET' && path === 'invite') return json(await invitation(db, url.searchParams.get('t')))
+  if (req.method === 'GET' && path === 'reset') {
+    const u = await resetUser(db, url.searchParams.get('t'), now)
+    return json({ name: u.name, username: u.username })
+  }
+  if (req.method === 'POST' && path === 'reset') {
+    const token = await resetPassword(db, body, now)
+    return json({ ok: true }, 200, { 'set-cookie': cookie(token, SESSION_MS, secure) })
+  }
 
   const me = await auth(req, db, now)
 
@@ -143,7 +152,11 @@ async function api(req, env, url, ctx) {
     if (!handler) throw new Oops(404, '없는 주소예요')
     const cur = await db.prepare('SELECT * FROM cycles WHERE closed = 0 AND team_id = ?').bind(team).first()
     const out = await handler({ db, me, team, body, now, today, cur, origin: url.origin, env })
-    if (out?.reply) return json(out.reply) // 상태 대신 따로 답하는 것 (초대 링크)
+    if (out?.reply) {
+      // 상태 대신 따로 답하는 것 (초대 · 재설정 링크). 알릴 소식이 있으면 같이 보낸다.
+      ctx.waitUntil(notify(db, team, me, [out.news]))
+      return json(out.reply)
+    }
     news.push(...[out].flat()) // 알림을 여러 개 돌려주는 것도 있다
   } else if (path !== 'state') throw new Oops(404, '없는 주소예요')
 
@@ -309,6 +322,32 @@ async function join(db, body, now) {
   const team = await inviteTeam(db, body.t)
   if (!team) throw new Oops(404, '초대 링크가 바뀌었거나 잘못됐어요. 친구에게 새 링크를 받아 주세요')
   return enroll(db, team.id, account(body), now)
+}
+
+// ---- 비밀번호 재설정 ----
+async function resetUser(db, token, now) {
+  const u =
+    /^[0-9a-f]{64}$/.test(String(token ?? '')) &&
+    (await db.prepare('SELECT id, name, username FROM users WHERE reset_hash = ? AND reset_expires > ?').bind(await sha256(token), now).first())
+  if (!u) throw new Oops(404, '재설정 링크가 만료됐거나 이미 썼어요. 친구에게 새 링크를 받아 주세요')
+  return u
+}
+
+// 새 비밀번호를 정하면 링크는 지우고, 다른 기기의 로그인은 끊고, 이 기기는 바로 로그인한다.
+async function resetPassword(db, body, now) {
+  const u = await resetUser(db, body.t, now)
+  const password = String(body.password ?? '')
+  if (password.length < 8 || password.length > 100) throw new Oops(400, '비밀번호는 8자 이상으로 정해 주세요')
+  const token = newToken()
+  const [done] = await db.batch([
+    db
+      .prepare('UPDATE users SET pw_hash = ?, reset_hash = NULL, reset_expires = 0, fails = 0, locked_until = 0 WHERE id = ? AND reset_hash = ?')
+      .bind(await hashPassword(password), u.id, await sha256(body.t)),
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
+    db.prepare('INSERT INTO sessions (token_hash, user_id, expires) VALUES (?, ?, ?)').bind(await sha256(token), u.id, now + SESSION_MS),
+  ])
+  if (!done.meta.changes) throw new Oops(409, '재설정 링크를 이미 썼어요')
+  return token
 }
 
 async function auth(req, db, now) {
@@ -770,6 +809,28 @@ const POST = {
     const token = newToken()
     await db.prepare('UPDATE teams SET invite_hash = ? WHERE id = ?').bind(await sha256(token), team).run()
     return { reply: { url: `${origin}/?invite=${token}` } }
+  },
+
+  // 비밀번호를 잊은 친구에게 보낼 재설정 링크. 같은 모임 친구만 만들 수 있고, 24시간 동안 한 번 쓸 수 있다.
+  // 계정 주인에게는 누가 만들었는지 알림이 간다 (부탁하지 않았는데 만들어졌으면 알 수 있게).
+  async 'reset-link'({ db, me, team, body, now, origin }) {
+    const id = int(body.id, 1, 1e9, '친구')
+    if (id === me.id) throw new Oops(400, '내 비밀번호는 "내 정보"에서 바꿀 수 있어요')
+    const token = newToken()
+    const done = await db
+      .prepare('UPDATE users SET reset_hash = ?, reset_expires = ? WHERE id = ? AND team_id = ?')
+      .bind(await sha256(token), now + RESET_MS, id, team)
+      .run()
+    if (!done.meta.changes) throw new Oops(404, '우리 모임에 없는 친구예요')
+    return {
+      reply: { url: `${origin}/?reset=${token}` },
+      news: {
+        to: [id],
+        title: '🔑 비밀번호 재설정 링크',
+        body: `${me.name}님이 내 비밀번호 재설정 링크를 만들었어요. 부탁한 적이 없다면 ${me.name}님에게 물어보세요.`,
+        tag: 'reset',
+      },
+    }
   },
 
   async profile({ db, me, body }) {

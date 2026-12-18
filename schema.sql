@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS users (
   ord INTEGER NOT NULL,               -- 모임 안에서 책 고르는 순번
   pw_hash TEXT NOT NULL,              -- "반복수:salt:hash"
   fails INTEGER NOT NULL DEFAULT 0,
-  locked_until INTEGER NOT NULL DEFAULT 0
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  reset_hash TEXT,                    -- 친구가 만들어 준 비밀번호 재설정 링크 토큰의 sha256 (한 번 쓰면 지운다)
+  reset_expires INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sessions (

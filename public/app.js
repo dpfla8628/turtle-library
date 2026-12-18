@@ -37,6 +37,7 @@ let busy = false
 // 로그인 전 화면: 'login' | 'signup'. 초대 링크로 왔으면 invite 에 { t, info?, error? }
 let gate = 'login'
 let invite = null
+let reset = null // 비밀번호 재설정 링크(/?reset=…)로 왔으면 { t, info?, error? }
 // 기기에 남겨 두는 작은 설정. 저장소가 막혀 있어도(사생활 보호 창 등) 앱은 그대로 돌아간다.
 const saved = (k) => {
   try {
@@ -68,7 +69,7 @@ async function call(path, body) {
     throw new Error('인터넷 연결을 확인해 주세요')
   }
   const data = await res.json().catch(() => ({}))
-  if (res.status === 401 && !['login', 'signup', 'join'].includes(path)) {
+  if (res.status === 401 && !['login', 'signup', 'join', 'reset'].includes(path)) {
     S = null
     raw = ''
     if (sheet.open) sheet.close()
@@ -257,6 +258,22 @@ function loginView() {
   const head = `
     <div class="login-art c-mint">${critterSVG(0)}</div>
     <h1>거북이 도서관</h1>`
+  if (reset)
+    return `<main class="login">${head}
+      ${
+        reset.error
+          ? `<p class="soft">${esc(reset.error)}</p><button class="link" data-act="gate" data-to="login">로그인 화면으로</button>`
+          : !reset.info
+            ? '<p class="soft">재설정 링크를 여는 중…</p>'
+            : `<p class="soft"><b>${esc(reset.info.name)}</b>님, 새 비밀번호를 정해 주세요 🔑<br><small>아이디는 <b>${esc(reset.info.username)}</b>예요</small></p>
+               <form data-form="reset" class="form card">
+                 <input type="hidden" name="username" value="${esc(reset.info.username)}" autocomplete="username">
+                 <label>새 비밀번호 <small>(8자 이상)</small><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+                 <p class="err" role="alert"></p>
+                 <button class="btn wide">비밀번호 정하고 들어가기</button>
+               </form>`
+      }
+    </main>`
   if (invite)
     return `<main class="login">${head}
       ${
@@ -847,6 +864,7 @@ const actions = {
   gate(el) {
     gate = el.dataset.to
     invite = null
+    reset = null
     history.replaceState(null, '', location.pathname)
     render()
   },
@@ -858,19 +876,24 @@ const actions = {
     } catch (e) {
       return toast(e.message, true)
     }
-    const text = `${S.team.name} 독서모임에 초대해요! 아래 링크로 들어와서 가입해 주세요 🐢`
-    try {
-      if (navigator.share) return await navigator.share({ title: '거북이 도서관 초대장', text, url })
-    } catch (e) {
-      if (e.name === 'AbortError') return // 공유 창을 닫았다
-    }
-    try {
-      await navigator.clipboard.writeText(`${text}\n${url}`)
-      toast('초대 링크를 복사했어요. 친구에게 붙여 넣어 보내 주세요')
-    } catch {
-      openSheet(`<h2>초대 링크</h2><p class="soft">아래 링크를 길게 눌러 복사해 친구에게 보내 주세요. 새로 만들면 이 링크는 못 써요.</p>
-        <input class="copy" readonly value="${esc(url)}">`)
-    }
+    await shareLink('거북이 도서관 초대장', `${S.team.name} 독서모임에 초대해요! 아래 링크로 들어와서 가입해 주세요 🐢`, url, '초대 링크', '새로 만들면 이 링크는 못 써요.')
+  },
+  'reset-link'(el) {
+    const m = user(Number(el.dataset.id))
+    confirmSheet(
+      `${esc(m.name)}님의 비밀번호 재설정`,
+      `링크를 만들어 ${esc(m.name)}님에게 보내 주세요. 24시간 안에 한 번 쓸 수 있고, 새 비밀번호를 정하면 다른 기기의 로그인은 끊겨요. ${esc(m.name)}님에게도 알림이 가요.`,
+      '링크 만들기',
+      async () => {
+        let url
+        try {
+          ;({ url } = await call('reset-link', { id: m.id }))
+        } catch (e) {
+          return toast(e.message, true)
+        }
+        await shareLink('거북이 도서관 비밀번호 재설정', `${m.name}님, 이 링크로 새 비밀번호를 정해 주세요 🔑 (24시간 동안 한 번 쓸 수 있어요)`, url, '재설정 링크', '24시간 동안 한 번 쓸 수 있어요.')
+      },
+    )
   },
   // 책 찾기: 결과 목록만 그 자리에서 바꾼다 (화면 전체를 다시 그리면 적어 둔 값이 사라진다).
   async find(el) {
@@ -996,6 +1019,7 @@ const actions = {
       ${PLACE_PILL[m.place] ?? ''}
       ${ladder(m.stage, m.color)}
       <button class="btn ghost wide" data-act="shelf-user" data-id="${m.id}">${m.me ? '나의 서재 가기' : '서재 구경하기'}</button>
+      ${m.me ? '' : `<button class="link" data-act="reset-link" data-id="${m.id}">비밀번호를 잊었대요? 재설정 링크 만들기</button>`}
     </div>`)
   },
 
@@ -1154,11 +1178,28 @@ function shelfSheet(b) {
   </form>`)
 }
 
+// 링크를 보낸다. 휴대폰이면 공유 창이, 아니면 복사가 된다. 둘 다 안 되면 링크를 보여 준다.
+async function shareLink(title, text, url, name, note) {
+  try {
+    if (navigator.share) return await navigator.share({ title, text, url })
+  } catch (e) {
+    if (e.name === 'AbortError') return // 공유 창을 닫았다
+  }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`)
+    toast(`${name}를 복사했어요. 친구에게 붙여 넣어 보내 주세요`)
+  } catch {
+    openSheet(`<h2>${name}</h2><p class="soft">아래 링크를 길게 눌러 복사해 친구에게 보내 주세요. ${note}</p>
+      <input class="copy" readonly value="${esc(url)}">`)
+  }
+}
+
 // 가입하면 바로 로그인된다. 초대 링크 주소는 지워 둔다.
 async function enter(path, d, form) {
   try {
     await call(path, d)
     invite = null
+    reset = null
     gate = 'login'
     history.replaceState(null, '', location.pathname)
     setState(await call('state'))
@@ -1170,6 +1211,7 @@ async function enter(path, d, form) {
 const forms = {
   signup: (d, form) => enter('signup', d, form),
   join: (d, form) => enter('join', { ...d, t: invite.t }, form),
+  reset: (d, form) => enter('reset', { password: d.password, t: reset.t }, form),
   async login(d, form) {
     try {
       await call('login', d)
@@ -1285,7 +1327,20 @@ document.addEventListener('visibilitychange', refresh)
 if (pushable) navigator.serviceWorker.addEventListener('message', (e) => e.data === 'refresh' && refresh())
 // 초대 링크(/?invite=…)로 왔으면 초대장을 띄운다. 이미 로그인돼 있으면 계정은 모임 하나에만 속하므로 알려만 준다.
 const invited = new URLSearchParams(location.search).get('invite')
-loadPush()
+// 비밀번호 재설정 링크는 로그인 여부와 상관없이 그 계정의 새 비밀번호를 정하는 화면을 띄운다.
+const resetting = new URLSearchParams(location.search).get('reset')
+async function openReset() {
+  reset = { t: resetting }
+  render()
+  try {
+    reset.info = await call(`reset?t=${encodeURIComponent(resetting)}`)
+  } catch (e) {
+    reset.error = e.message
+  }
+  render()
+}
+if (resetting) openReset()
+else loadPush()
   .catch(() => {})
   .then(() => call('state'))
   .then(
