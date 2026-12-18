@@ -1,5 +1,5 @@
 // 계정 만들기 / 비밀번호 다시 정하기.
-//   node scripts/users.mjs 아이디:이름 [아이디:이름 ...]   새 계정 (순번은 기존 회원 뒤에 이어 붙는다)
+//   node scripts/users.mjs 아이디:이름 [아이디:이름 ...]   1번 모임에 새 계정 (순번은 기존 회원 뒤에 이어 붙는다)
 //   node scripts/users.mjs --reset 아이디 [아이디 ...]     비밀번호를 잊었을 때 새로 발급
 // users.local.sql 을 만들고 비밀번호를 화면에 한 번 보여 준다. 그 SQL 을 D1 에 넣어야 반영된다:
 //   npx wrangler d1 execute book-club --local  --file=users.local.sql   (내 PC)
@@ -41,7 +41,7 @@ for (const [i, [username, name]] of items.entries()) {
   else
     sql.push(
       `INSERT INTO users (username, name, color, ord, pw_hash) VALUES ('${username}', '${name.replaceAll("'", "''")}', ` +
-        `'${COLORS[i % COLORS.length]}', (SELECT COALESCE(MAX(ord), -1) + 1 FROM users), '${hash}');`,
+        `'${COLORS[i % COLORS.length]}', (SELECT COALESCE(MAX(ord), -1) + 1 FROM users WHERE team_id = 1), '${hash}');`,
     )
   console.log(`${reset ? '' : `${name}\t`}아이디: ${username}\t비밀번호: ${password}`)
 }

@@ -34,6 +34,9 @@ let raw = '' // 마지막으로 받은 상태(JSON 문자열). 바뀌었는지 �
 let stale = false // 받아 두고 아직 화면에 안 그린 상태가 있다
 let mounted = false
 let busy = false
+// 로그인 전 화면: 'login' | 'signup'. 초대 링크로 왔으면 invite 에 { t, info?, error? }
+let gate = 'login'
+let invite = null
 // 기기에 남겨 두는 작은 설정. 저장소가 막혀 있어도(사생활 보호 창 등) 앱은 그대로 돌아간다.
 const saved = (k) => {
   try {
@@ -65,7 +68,7 @@ async function call(path, body) {
     throw new Error('인터넷 연결을 확인해 주세요')
   }
   const data = await res.json().catch(() => ({}))
-  if (res.status === 401 && path !== 'login') {
+  if (res.status === 401 && !['login', 'signup', 'join'].includes(path)) {
     S = null
     raw = ''
     if (sheet.open) sheet.close()
@@ -244,10 +247,48 @@ function showCard(i) {
   $('#deck-pos').textContent = `${ui.card + 1} / ${deck.children.length}`
 }
 
-const loginView = () => `
-  <main class="login">
+// 가입할 때 정하는 것: 내 이름(화면에 보이는 이름), 아이디, 비밀번호.
+const accountFields = () => `
+      <label>내 이름 <small>(친구들에게 보이는 이름, 8자까지)</small><input name="name" required maxlength="8" autocomplete="nickname"></label>
+      <label>아이디 <small>(영문 소문자·숫자·밑줄 2~20자)</small><input name="username" required minlength="2" maxlength="20" pattern="[a-z0-9_]+" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+      <label>비밀번호 <small>(8자 이상)</small><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>`
+
+function loginView() {
+  const head = `
     <div class="login-art c-mint">${critterSVG(0)}</div>
-    <h1>거북이 도서관</h1>
+    <h1>거북이 도서관</h1>`
+  if (invite)
+    return `<main class="login">${head}
+      ${
+        invite.error
+          ? `<p class="soft">${esc(invite.error)}</p><button class="link" data-act="gate" data-to="login">로그인 화면으로</button>`
+          : !invite.info
+            ? '<p class="soft">초대장을 여는 중…</p>'
+            : `<p class="soft"><b>${esc(invite.info.team)}</b> 모임에서 초대했어요 🐢<br>
+               <small>${invite.info.members.map(esc).join(' · ')} (${invite.info.members.length}/${invite.info.max}명)</small></p>
+               ${
+                 invite.info.members.length >= invite.info.max
+                   ? '<p class="soft">이 모임은 이미 다 찼어요.</p>'
+                   : `<form data-form="join" class="form card">${accountFields()}
+                       <p class="err" role="alert"></p>
+                       <button class="btn wide">모임에 들어가기</button>
+                     </form>`
+               }
+               <button class="link" data-act="gate" data-to="login">이미 계정이 있어요</button>`
+      }
+    </main>`
+  if (gate === 'signup')
+    return `<main class="login">${head}
+      <p class="soft">모임을 만들고 친구들에게 초대 링크를 보내 주세요.</p>
+      <form data-form="signup" class="form card">
+        <label>모임 이름 <small>(20자까지)</small><input name="team_name" required maxlength="20" placeholder="예: 토요 독서회"></label>
+        ${accountFields()}
+        <p class="err" role="alert"></p>
+        <button class="btn wide">모임 만들기</button>
+      </form>
+      <button class="link" data-act="gate" data-to="login">이미 계정이 있어요</button>
+    </main>`
+  return `<main class="login">${head}
     <p class="soft">느릿느릿, 한 달에 한 권. 같이 읽고 같이 이야기해요.</p>
     <form data-form="login" class="form card">
       <label>아이디<input name="username" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
@@ -255,8 +296,10 @@ const loginView = () => `
       <p class="err" role="alert"></p>
       <button class="btn wide">들어가기</button>
     </form>
+    <button class="btn ghost wide" data-act="gate" data-to="signup">새 모임 만들기</button>
     <a class="link" href="guide.html">처음이신가요? 사용 가이드 보기</a>
   </main>`
+}
 
 const empty = (emoji, title, text) => `<section class="card center empty"><p class="emoji" aria-hidden="true">${emoji}</p><h2>${title}</h2><p class="soft">${text}</p></section>`
 
@@ -269,7 +312,11 @@ function homeView() {
   const nth = `${S.cycles.length}번째 책`
   const previous = S.cycles.findLast((item) => item.closed && item.title)
   let h = ''
-  if (/^거북\d+$/.test(user(S.me.id).name))
+  if (S.users.length === 1)
+    h += `<section class="card center"><p class="eyebrow">${esc(S.team.name)}</p><h2>친구를 초대해야 모임이 시작돼요</h2>
+      <p class="soft">초대 링크를 보내면 친구가 바로 가입해서 들어와요. 최대 ${S.team.max}명까지 함께할 수 있어요.</p>
+      <button class="btn wide" data-act="invite">🔗 초대 링크 보내기</button></section>`
+  else if (/^거북\d+$/.test(user(S.me.id).name))
     h += `<button class="hint" data-act="profile">👋 처음 오셨네요! 여기를 눌러 이름과 색을 정해 보세요</button>`
   else if (pushState() === 'off' && Notification.permission === 'default' && !hintSeen())
     h += `<button class="hint" data-act="push-hint">🔔 알림을 켜면 친구 소식과 토론일을 알려 드려요</button>`
@@ -727,7 +774,12 @@ function profileSheet() {
       </label></fieldset>
     <button class="btn wide">저장</button>
   </form>
-  <div class="sets more">${pushRows()}${setRow('움직임 효과', '', toggle('motion', motion(), '움직임 효과'))}</div>
+  <div class="sets more">${setRow(
+    `모임 · ${esc(S.team.name)}`,
+    S.users.length < S.team.max
+      ? `${S.users.length}/${S.team.max}명 · <button type="button" class="link" data-act="invite">친구 초대하기</button>`
+      : `${S.users.length}/${S.team.max}명 · 모임이 다 찼어요`,
+  )}${pushRows()}${setRow('움직임 효과', '', toggle('motion', motion(), '움직임 효과'))}</div>
   <details class="more"><summary>비밀번호 바꾸기</summary>
     <form data-form="password" class="form">
       <label>지금 비밀번호<input name="old" type="password" required autocomplete="current-password"></label>
@@ -792,6 +844,34 @@ function toast(msg, bad = false) {
 
 // ---------- 누르기 ----------
 const actions = {
+  gate(el) {
+    gate = el.dataset.to
+    invite = null
+    history.replaceState(null, '', location.pathname)
+    render()
+  },
+  // 초대 링크를 새로 만들어 보낸다. 휴대폰이면 공유 창이, 아니면 복사가 된다. 둘 다 안 되면 링크를 보여 준다.
+  async invite() {
+    let url
+    try {
+      ;({ url } = await call('invite', {}))
+    } catch (e) {
+      return toast(e.message, true)
+    }
+    const text = `${S.team.name} 독서모임에 초대해요! 아래 링크로 들어와서 가입해 주세요 🐢`
+    try {
+      if (navigator.share) return await navigator.share({ title: '거북이 도서관 초대장', text, url })
+    } catch (e) {
+      if (e.name === 'AbortError') return // 공유 창을 닫았다
+    }
+    try {
+      await navigator.clipboard.writeText(`${text}\n${url}`)
+      toast('초대 링크를 복사했어요. 친구에게 붙여 넣어 보내 주세요')
+    } catch {
+      openSheet(`<h2>초대 링크</h2><p class="soft">아래 링크를 길게 눌러 복사해 친구에게 보내 주세요. 새로 만들면 이 링크는 못 써요.</p>
+        <input class="copy" readonly value="${esc(url)}">`)
+    }
+  },
   // 책 찾기: 결과 목록만 그 자리에서 바꾼다 (화면 전체를 다시 그리면 적어 둔 값이 사라진다).
   async find(el) {
     const box = el.closest('.find')
@@ -1074,7 +1154,22 @@ function shelfSheet(b) {
   </form>`)
 }
 
+// 가입하면 바로 로그인된다. 초대 링크 주소는 지워 둔다.
+async function enter(path, d, form) {
+  try {
+    await call(path, d)
+    invite = null
+    gate = 'login'
+    history.replaceState(null, '', location.pathname)
+    setState(await call('state'))
+  } catch (e) {
+    $('.err', form).textContent = e.message
+  }
+}
+
 const forms = {
+  signup: (d, form) => enter('signup', d, form),
+  join: (d, form) => enter('join', { ...d, t: invite.t }, form),
   async login(d, form) {
     try {
       await call('login', d)
@@ -1157,6 +1252,9 @@ for (const type of ['click', 'input'])
     label.style.setProperty('--c', tone(e.target.value).c)
   })
 
+// 초대 링크 칸을 누르면 통째로 골라져서 바로 복사할 수 있다.
+document.addEventListener('focusin', (e) => e.target.matches('input.copy') && e.target.select())
+
 // 쪽수 슬라이더와 숫자 칸을 서로 맞춘다.
 document.addEventListener('input', (e) => {
   const box = e.target.closest('.prog')
@@ -1185,7 +1283,29 @@ setInterval(refresh, 30000)
 document.addEventListener('visibilitychange', refresh)
 
 if (pushable) navigator.serviceWorker.addEventListener('message', (e) => e.data === 'refresh' && refresh())
+// 초대 링크(/?invite=…)로 왔으면 초대장을 띄운다. 이미 로그인돼 있으면 계정은 모임 하나에만 속하므로 알려만 준다.
+const invited = new URLSearchParams(location.search).get('invite')
 loadPush()
   .catch(() => {})
   .then(() => call('state'))
-  .then(setState, () => render())
+  .then(
+    (st) => {
+      setState(st)
+      if (invited) {
+        history.replaceState(null, '', location.pathname)
+        toast(`이미 ${st.team.name} 모임에 들어와 있어요. 다른 모임에 들어가려면 로그아웃하고 새 계정으로 가입해 주세요`, true)
+      }
+    },
+    async () => {
+      if (invited) {
+        invite = { t: invited }
+        render()
+        try {
+          invite.info = await call(`invite?t=${encodeURIComponent(invited)}`)
+        } catch (e) {
+          invite.error = e.message
+        }
+      }
+      render()
+    },
+  )

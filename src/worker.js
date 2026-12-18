@@ -13,6 +13,9 @@ const KINDS = ['review', 'memo', 'quote']
 const SESSION_MS = 90 * 86400e3
 const MAX_FAILS = 10
 const LOCK_MS = 10 * 60e3
+const TEAM_MAX = 6 // 모임 하나의 최대 인원 (캐릭터 색이 여섯 가지)
+const SIGNUPS_PER_HOUR = 30 // 새 모임은 앱 전체에서 한 시간에 이만큼까지 (마구 만들기 방지)
+const USERNAME = /^[a-z0-9_]{2,20}$/ // scripts/users.mjs 와 같은 규칙
 
 class Oops extends Error {
   constructor(status, message) {
@@ -65,18 +68,27 @@ export default {
   },
 }
 
+// 모임마다 따로 돈다. 한 모임에서 문제가 나도 다른 모임은 계속한다.
 async function daily(db) {
   const now = Date.now()
   const today = todayKST(new Date(now))
-  const news = (await rollover(db, now, today)) ?? []
-  const [[cur], users, avail] = (
-    await db.batch([
-      db.prepare('SELECT * FROM cycles WHERE closed = 0'),
-      db.prepare('SELECT id FROM users'),
-      db.prepare('SELECT a.user_id, a.confirmed FROM availability a JOIN cycles c ON c.id = a.cycle_id WHERE c.closed = 0'),
-    ])
-  ).map((r) => r.results)
-  await notify(db, null, [...news, reminderNews(cur, today), nudgeNews({ cycle: cur, today, now, users, avail })])
+  const { results: teams } = await db.prepare('SELECT DISTINCT team_id FROM users').all()
+  for (const { team_id: team } of teams)
+    try {
+      const news = (await rollover(db, team, now, today)) ?? []
+      const [[cur], users, avail] = (
+        await db.batch([
+          db.prepare('SELECT * FROM cycles WHERE closed = 0 AND team_id = ?').bind(team),
+          db.prepare('SELECT id FROM users WHERE team_id = ?').bind(team),
+          db
+            .prepare('SELECT a.user_id, a.confirmed FROM availability a JOIN cycles c ON c.id = a.cycle_id WHERE c.closed = 0 AND c.team_id = ?')
+            .bind(team),
+        ])
+      ).map((r) => r.results)
+      await notify(db, team, null, [...news, reminderNews(cur, today), nudgeNews({ cycle: cur, today, now, users, avail })])
+    } catch (e) {
+      console.error(`모임 ${team} 의 아침 확인 실패`, e)
+    }
 }
 
 async function api(req, env, url, ctx) {
@@ -100,6 +112,13 @@ async function api(req, env, url, ctx) {
     return json({ ok: true }, 200, { 'set-cookie': cookie(token, SESSION_MS, secure) })
   }
 
+  // 로그인 없이 쓰는 것: 새 모임 만들기, 초대장 보기, 초대받아 들어오기.
+  if (req.method === 'POST' && (path === 'signup' || path === 'join')) {
+    const token = await (path === 'signup' ? signup : join)(db, body, now)
+    return json({ ok: true }, 200, { 'set-cookie': cookie(token, SESSION_MS, secure) })
+  }
+  if (req.method === 'GET' && path === 'invite') return json(await invitation(db, url.searchParams.get('t')))
+
   const me = await auth(req, db, now)
 
   if (req.method === 'POST' && path === 'logout') {
@@ -116,17 +135,20 @@ async function api(req, env, url, ctx) {
     return json(await findBooks(env.YES24_API_KEY, path, url.searchParams))
 
   // 친구들에게 알릴 소식을 모은다. 책이 넘어갔으면 그 소식부터.
-  const news = (await rollover(db, now, today)) ?? []
+  const team = me.team_id
+  const news = (await rollover(db, team, now, today)) ?? []
 
   if (req.method === 'POST') {
     const handler = Object.hasOwn(POST, path) && POST[path]
     if (!handler) throw new Oops(404, '없는 주소예요')
-    const cur = await db.prepare('SELECT * FROM cycles WHERE closed = 0').first()
-    news.push(...[await handler({ db, me, body, now, today, cur, origin: url.origin, env })].flat()) // 알림을 여러 개 돌려주는 것도 있다
+    const cur = await db.prepare('SELECT * FROM cycles WHERE closed = 0 AND team_id = ?').bind(team).first()
+    const out = await handler({ db, me, team, body, now, today, cur, origin: url.origin, env })
+    if (out?.reply) return json(out.reply) // 상태 대신 따로 답하는 것 (초대 링크)
+    news.push(...[out].flat()) // 알림을 여러 개 돌려주는 것도 있다
   } else if (path !== 'state') throw new Oops(404, '없는 주소예요')
 
   // 알림은 응답을 기다리게 하지 않고 뒤에서 보낸다.
-  ctx.waitUntil(notify(db, me, news))
+  ctx.waitUntil(notify(db, team, me, news))
 
   // 모든 요청은 최신 전체 상태로 답한다. 화면은 받은 걸 그대로 다시 그린다.
   // search: 책 찾기를 쓸 수 있는지. ask: 책 소개로 그 책만의 질문을 만들 수 있는지.
@@ -153,11 +175,17 @@ async function deliver(db, keys, contact, sub, message) {
 }
 
 // news: src/news.js 가 만든 알림들 (빈 값은 건너뛴다). 누구에게 갈지는 to / all / kind 가 정한다.
-async function notify(db, me, news) {
+// 같은 모임의 기기에만 보낸다.
+async function notify(db, team, me, news) {
   news = news.filter(Boolean)
   if (!news.length) return
   try {
-    const [subs, conf] = (await db.batch([db.prepare('SELECT * FROM push_subs'), db.prepare('SELECT key, value FROM config')])).map((r) => r.results)
+    const [subs, conf] = (
+      await db.batch([
+        db.prepare('SELECT s.* FROM push_subs s JOIN users u ON u.id = s.user_id WHERE u.team_id = ?').bind(team),
+        db.prepare('SELECT key, value FROM config'),
+      ])
+    ).map((r) => r.results)
     if (!subs.length) return
     const keys = JSON.parse(conf.find((c) => c.key === 'vapid').value)
     const contact = conf.find((c) => c.key === 'origin')?.value
@@ -212,6 +240,77 @@ async function login(db, body, now) {
   return token
 }
 
+// ---- 가입 ----
+// 새 모임을 만드는 사람과 초대받아 들어오는 사람이 같이 쓴다. 아이디는 앱 전체에서 하나뿐이다.
+function account(body) {
+  const username = String(body.username ?? '').trim().toLowerCase()
+  if (!USERNAME.test(username)) throw new Oops(400, '아이디: 영문 소문자·숫자·밑줄로 2~20자')
+  const password = String(body.password ?? '')
+  if (password.length < 8 || password.length > 100) throw new Oops(400, '비밀번호는 8자 이상으로 정해 주세요')
+  return { username, password, name: text(body.name, 8, '이름') }
+}
+
+// 계정을 넣고 바로 로그인한다. 아이디가 이미 있으면 409, 모임이 꽉 찼으면 아무것도 안 넣는다.
+async function enroll(db, team, { username, password, name }, now) {
+  const token = newToken()
+  const [added] = await db
+    .batch([
+      // 모임 안에서 아직 안 쓴 색을 순서대로 준다. 인원이 다 찼으면 넣지 않는다.
+      db
+        .prepare(
+          `INSERT INTO users (team_id, username, name, color, ord, pw_hash)
+           SELECT ?1, ?2, ?3,
+             COALESCE((SELECT value FROM json_each(?5) WHERE value NOT IN (SELECT color FROM users WHERE team_id = ?1) ORDER BY key LIMIT 1), 'peach'),
+             (SELECT COALESCE(MAX(ord), -1) + 1 FROM users WHERE team_id = ?1), ?4
+           WHERE (SELECT COUNT(*) FROM users WHERE team_id = ?1) < ?6`,
+        )
+        .bind(team, username, name, await hashPassword(password), JSON.stringify(COLORS), TEAM_MAX),
+      db
+        .prepare('INSERT INTO sessions (token_hash, user_id, expires) SELECT ?, id, ? FROM users WHERE username = ? AND team_id = ?')
+        .bind(await sha256(token), now + SESSION_MS, username, team),
+    ])
+    .catch((e) => {
+      if (/UNIQUE/.test(e.message)) throw new Oops(409, '이미 있는 아이디예요. 다른 아이디를 정해 주세요')
+      throw e
+    })
+  if (!added.meta.changes) throw new Oops(409, `이 모임은 이미 ${TEAM_MAX}명이 다 찼어요`)
+  return token
+}
+
+async function signup(db, body, now) {
+  const who = account(body)
+  const name = text(body.team_name, 20, '모임 이름')
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM teams WHERE created_at > ?').bind(now - 3600e3).first()
+  if (n >= SIGNUPS_PER_HOUR) throw new Oops(429, '지금은 새 모임을 만드는 사람이 많아요. 잠시 뒤에 다시 해 주세요')
+  if (await db.prepare('SELECT 1 FROM users WHERE username = ?').bind(who.username).first())
+    throw new Oops(409, '이미 있는 아이디예요. 다른 아이디를 정해 주세요')
+  const { meta } = await db.prepare('INSERT INTO teams (name, created_at) VALUES (?, ?)').bind(name, now).run()
+  try {
+    return await enroll(db, meta.last_row_id, who, now)
+  } catch (e) {
+    await db.prepare('DELETE FROM teams WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM users WHERE team_id = ?1)').bind(meta.last_row_id).run()
+    throw e
+  }
+}
+
+const inviteTeam = async (db, token) =>
+  /^[0-9a-f]{64}$/.test(String(token ?? '')) &&
+  (await db.prepare('SELECT id, name FROM teams WHERE invite_hash = ?').bind(await sha256(token)).first())
+
+// 초대장: 어느 모임인지, 몇 명인지만 보여 준다.
+async function invitation(db, token) {
+  const team = await inviteTeam(db, token)
+  if (!team) throw new Oops(404, '초대 링크가 바뀌었거나 잘못됐어요. 친구에게 새 링크를 받아 주세요')
+  const { results } = await db.prepare('SELECT name FROM users WHERE team_id = ? ORDER BY ord').bind(team.id).all()
+  return { team: team.name, members: results.map((u) => u.name), max: TEAM_MAX }
+}
+
+async function join(db, body, now) {
+  const team = await inviteTeam(db, body.t)
+  if (!team) throw new Oops(404, '초대 링크가 바뀌었거나 잘못됐어요. 친구에게 새 링크를 받아 주세요')
+  return enroll(db, team.id, account(body), now)
+}
+
 async function auth(req, db, now) {
   const sid = req.headers.get('cookie')?.match(/(?:^|;\s*)sid=([0-9a-f]{64})/)?.[1]
   const token_hash = sid && (await sha256(sid))
@@ -219,7 +318,7 @@ async function auth(req, db, now) {
     token_hash &&
     (await db
       .prepare(
-        'SELECT u.id, u.username, u.name, u.pw_hash FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?',
+        'SELECT u.id, u.team_id, u.username, u.name, u.pw_hash FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?',
       )
       .bind(token_hash, now)
       .first())
@@ -231,8 +330,8 @@ async function auth(req, db, now) {
 // 토론 다음 날이 되면 이번 책을 마감하고(우승자 기록) 다음 타자의 새 사이클을 연다.
 // 누군가 접속할 때, 그리고 매일 아침 크론에서 확인한다. 실제로 넘어갔으면 알릴 소식을 돌려준다.
 // force: 토론 당일에 "토론 완료"를 누르면 다음 날을 기다리지 않고 바로 넘긴다.
-async function rollover(db, now, today, force = false) {
-  const cur = await db.prepare('SELECT * FROM cycles WHERE closed = 0').first()
+async function rollover(db, team, now, today, force = false) {
+  const cur = await db.prepare('SELECT * FROM cycles WHERE closed = 0 AND team_id = ?').bind(team).first()
   if (cur && !force && !(cur.discussion_date && cur.discussion_date < today)) return
   let winner = null
   if (cur) {
@@ -241,10 +340,14 @@ async function rollover(db, now, today, force = false) {
     const done = await db.prepare('UPDATE cycles SET closed = 1, winner_id = ? WHERE id = ? AND closed = 0').bind(winner, cur.id).run()
     if (!done.meta.changes) return // 동시에 들어온 다른 요청이 이미 마감했다
   }
-  const { results: users } = await db.prepare('SELECT id, ord, name FROM users').all()
+  const { results: users } = await db.prepare('SELECT id, ord, name FROM users WHERE team_id = ?').bind(team).all()
+  if (!users.length) return
   const picker = nextPicker(users, cur?.picker_id ?? null)
-  // 열린 사이클은 유니크 인덱스로 하나만 허용되므로, 경쟁에서 진 쪽은 조용히 무시된다.
-  const opened = await db.prepare('INSERT OR IGNORE INTO cycles (picker_id, created_at) VALUES (?, ?)').bind(picker, now).run()
+  // 열린 사이클은 모임마다 유니크 인덱스로 하나만 허용되므로, 경쟁에서 진 쪽은 조용히 무시된다.
+  const opened = await db
+    .prepare('INSERT OR IGNORE INTO cycles (team_id, picker_id, created_at) VALUES (?, ?, ?)')
+    .bind(team, picker, now)
+    .run()
   if (!opened.meta.changes) return
   const who = (id) => users.find((u) => u.id === id)
   return rolloverNews({ closed: cur, winner: who(winner), picker: who(picker), users })
@@ -253,24 +356,27 @@ async function rollover(db, now, today, force = false) {
 // ---- 전체 상태 ----
 // ponytail: 모임 전체 데이터를 한 번에 내려준다(3명 × 한 달 한 권이면 수십 KB).
 // 느려지면 지난 사이클의 메모·질문을 따로 불러오게 쪼갤 것.
+// 내 모임 것만 내려준다. 기록·서재는 모임 사람의 것, 진도·질문은 모임 책의 것.
 async function state(db, me, today) {
-  const q = (sql) => db.prepare(sql)
-  const [users, cycles, avail, progress, questions, notes, books, conf, subs] = (
+  const q = (sql) => db.prepare(sql).bind(me.team_id)
+  const [users, cycles, avail, progress, questions, notes, books, conf, subs, [team]] = (
     await db.batch([
-      q('SELECT id, name, color, ord FROM users ORDER BY ord'),
-      q('SELECT * FROM cycles ORDER BY id'),
-      q('SELECT a.* FROM availability a JOIN cycles c ON c.id = a.cycle_id WHERE c.closed = 0'),
-      q('SELECT * FROM progress'),
-      q('SELECT * FROM questions ORDER BY sec, id'),
-      q('SELECT * FROM notes ORDER BY id'),
-      q('SELECT * FROM books ORDER BY id'),
-      q("SELECT value FROM config WHERE key = 'vapid'"),
+      q('SELECT id, name, color, ord FROM users WHERE team_id = ? ORDER BY ord'),
+      q('SELECT * FROM cycles WHERE team_id = ? ORDER BY id'),
+      q('SELECT a.* FROM availability a JOIN cycles c ON c.id = a.cycle_id WHERE c.closed = 0 AND c.team_id = ?'),
+      q('SELECT p.* FROM progress p JOIN cycles c ON c.id = p.cycle_id WHERE c.team_id = ?'),
+      q('SELECT q.* FROM questions q JOIN cycles c ON c.id = q.cycle_id WHERE c.team_id = ? ORDER BY q.sec, q.id'),
+      q('SELECT n.* FROM notes n JOIN users u ON u.id = n.user_id WHERE u.team_id = ? ORDER BY n.id'),
+      q('SELECT b.* FROM books b JOIN users u ON u.id = b.user_id WHERE u.team_id = ? ORDER BY b.id'),
+      db.prepare("SELECT value FROM config WHERE key = 'vapid'"),
       db.prepare('SELECT endpoint, quiet FROM push_subs WHERE user_id = ?').bind(me.id),
+      q('SELECT name FROM teams WHERE id = ?'),
     ])
   ).map((r) => r.results)
   const vapid = conf[0] ? JSON.parse(conf[0].value) : await vapidKeys(db)
   return {
     me: { id: me.id, username: me.username },
+    team: { name: team?.name ?? '', max: TEAM_MAX },
     today,
     users,
     cycles,
@@ -292,7 +398,10 @@ const needBook = (cur) => {
 // 책이 아직 안 정해졌으면 날짜만 모아 두고, 책이 정해질 때 다시 확인한다.
 async function decideDate(db, cur, today) {
   const [users, avail] = (
-    await db.batch([db.prepare('SELECT id FROM users'), db.prepare('SELECT * FROM availability WHERE cycle_id = ?').bind(cur.id)])
+    await db.batch([
+      db.prepare('SELECT id FROM users WHERE team_id = ?').bind(cur.team_id),
+      db.prepare('SELECT * FROM availability WHERE cycle_id = ?').bind(cur.id),
+    ])
   ).map((r) => r.results)
   const common = unanimous(
     avail.map((a) => ({ ...a, dates: JSON.parse(a.dates) })),
@@ -439,16 +548,16 @@ const POST = {
 
   // 토론 당일에 토론을 마쳤다고 알리면 바로 이번 책을 마감하고 다음 사람이 책을 고를 차례로 넘긴다.
   // 잘못 눌렀으면 새 책이 정해지기 전까지 "되돌리기"(reopen)로 돌아갈 수 있다.
-  async finish({ db, now, today, cur }) {
+  async finish({ db, team, now, today, cur }) {
     if (cur?.discussion_date !== today) throw new Oops(409, '토론 당일에만 토론 완료를 누를 수 있어요')
-    return rollover(db, now, today, true)
+    return rollover(db, team, now, today, true)
   },
 
   // 방금 넘어간 것을 되돌린다. 토론을 못 했는데 날짜가 지나 책이 넘어가 버렸을 때 쓴다.
   // 새 책이 아직 안 정해진 동안에만 된다: 빈 새 사이클을 지우고 이전 책을 다시 열어 날짜부터 다시 정한다.
-  async reopen({ db, me, cur }) {
+  async reopen({ db, me, team, cur }) {
     if (cur.title || cur.discussion_date) throw new Oops(409, '새 책이 이미 정해져서 되돌릴 수 없어요') // 토론일이 있으면 책을 바꾸는 중이다
-    const prev = await db.prepare('SELECT * FROM cycles WHERE closed = 1 ORDER BY id DESC LIMIT 1').first()
+    const prev = await db.prepare('SELECT * FROM cycles WHERE closed = 1 AND team_id = ? ORDER BY id DESC LIMIT 1').bind(team).first()
     if (!prev) throw new Oops(409, '되돌릴 지난 책이 없어요')
     // 세 문장 모두 "이전 책이 아직 마감 상태일 때만" 일한다. 같은 요청이 동시에 두 번 들어와도 한 번만 되돌려진다.
     const [, , , reopened] = await db.batch([
@@ -462,11 +571,11 @@ const POST = {
   },
 
   // 모임 도서를 어디까지 읽었는지. 지난 모임 책도 서재에서 이어서 기록할 수 있다(우승자는 안 바뀐다).
-  async progress({ db, me, body, now, cur }) {
+  async progress({ db, me, team, body, now, cur }) {
     const cycle =
       body.cycle_id == null
         ? cur
-        : await db.prepare('SELECT * FROM cycles WHERE id = ?').bind(int(body.cycle_id, 1, 1e9, '책')).first()
+        : await db.prepare('SELECT * FROM cycles WHERE id = ? AND team_id = ?').bind(int(body.cycle_id, 1, 1e9, '책'), team).first()
     needBook(cycle)
     const pages = int(body.pages, 0, cycle.pages, '읽은 쪽수')
     const { results: was } = await db.prepare('SELECT user_id, pages_read, finished_at FROM progress WHERE cycle_id = ?').bind(cycle.id).all()
@@ -566,7 +675,7 @@ const POST = {
   },
 
   // 한줄평 · 메모 · 구절을 쓰거나(id 없음) 고친다(id 있음).
-  async note({ db, me, body, now }) {
+  async note({ db, me, team, body, now }) {
     if (!KINDS.includes(body.kind)) throw new Oops(400, '메모 종류가 올바르지 않아요')
     const kind = body.kind
     const content = text(body.body, kind === 'review' ? 200 : 5000, kind === 'review' ? '한줄평' : '내용')
@@ -588,9 +697,9 @@ const POST = {
       cycle_id = int(body.cycle_id, 1, 1e9, '책')
       const row = await db
         .prepare(
-          'SELECT c.title, p.pages_read FROM cycles c LEFT JOIN progress p ON p.cycle_id = c.id AND p.user_id = ? WHERE c.id = ?',
+          'SELECT c.title, p.pages_read FROM cycles c LEFT JOIN progress p ON p.cycle_id = c.id AND p.user_id = ? WHERE c.id = ? AND c.team_id = ?',
         )
-        .bind(me.id, cycle_id)
+        .bind(me.id, cycle_id, team)
         .first()
       needBook(row)
       // 쪽수를 안 적으면 지금 읽고 있는 쪽으로 남긴다. 덜 읽은 친구에게는 이 쪽수 기준으로 가려진다.
@@ -652,6 +761,15 @@ const POST = {
       db.prepare('DELETE FROM notes WHERE book_id IN (SELECT id FROM books WHERE id = ? AND user_id = ?)').bind(id, me.id),
       db.prepare('DELETE FROM books WHERE id = ? AND user_id = ?').bind(id, me.id),
     ])
+  },
+
+  // 초대 링크를 새로 만든다. 예전 링크는 더 이상 못 쓴다. 모임 사람 누구나 만들 수 있다.
+  async invite({ db, team, origin }) {
+    const { n } = await db.prepare('SELECT COUNT(*) AS n FROM users WHERE team_id = ?').bind(team).first()
+    if (n >= TEAM_MAX) throw new Oops(409, `모임은 ${TEAM_MAX}명까지예요`)
+    const token = newToken()
+    await db.prepare('UPDATE teams SET invite_hash = ? WHERE id = ?').bind(await sha256(token), team).run()
+    return { reply: { url: `${origin}/?invite=${token}` } }
   },
 
   async profile({ db, me, body }) {

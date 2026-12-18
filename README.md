@@ -26,6 +26,8 @@
 - 토론 당일 **토론 완료**를 누르면 바로, 안 누르면 다음 날 자동으로 다음 친구 차례로 넘어가고, 기록은 **명예의 전당**에 쌓입니다.
 - 친구가 읽었을 때, 토론일이 정해졌을 때, 토론 전날에 **알림**이 옵니다.
 
+누구나 첫 화면에서 **새 모임 만들기**로 모임을 열고, **초대 링크**로 친구를 부를 수 있습니다(모임당 최대 6명). 모임마다 책 · 차례 · 기록 · 알림이 따로 돌아갑니다.
+
 설치 없이 폰 브라우저에서 열고 "홈 화면에 추가"하면 앱처럼 씁니다. 처음 쓰는 친구에게는 [사용 가이드](https://turtle-library.vocaday.workers.dev/guide)를 보내 주세요.
 
 ## 한 달의 흐름
@@ -204,13 +206,14 @@
 public/        화면 (index.html, style.css, app.js, critters.js) + rules.js(서버와 같이 쓰는 규칙)
 public/sw.js   알림을 받아 보여 주는 서비스 워커
 public/guide*  사용 가이드 페이지(정적 HTML)와 화면 캡처
-src/worker.js  API: 로그인, 사이클 넘기기, 모든 변경 요청, 아침 크론
+src/worker.js  API: 로그인 · 가입 · 초대, 사이클 넘기기, 모든 변경 요청, 아침 크론
 src/push.js    웹 푸시 보내기 (서명 + 암호화)   src/news.js  알림 문구
 src/auth.js    비밀번호 해시와 세션 토큰
 src/deck.js    토론 덱 구성        src/cards.js  기본 카드 문항
 src/books.js   책 찾기와 책 소개글 (예스24 Open API, 선택 기능)
 src/ask.js     책 소개글로 줄거리 카드와 그 책만의 질문 만들기 (Workers AI 무료 모델)
 schema.sql     DB 스키마
+migrations/    예전 DB 를 새 스키마로 올리는 SQL (한 번씩만)
 scripts/users.mjs  계정 만들기 / 비밀번호 재발급
 scripts/guide-critters.mjs  캐릭터 그림을 고친 뒤 가이드에 다시 넣기
 test/          규칙 · 덱 · 책 찾기 · 알림 · 가이드 그림 테스트 (node --test)
@@ -229,19 +232,18 @@ npx wrangler login
 npx wrangler d1 create book-club
 npm run db:remote
 
-# 2. 계정 만들기 (가입 화면이 없다). 비밀번호가 화면에 한 번 나온다
-node scripts/users.mjs somi:솜이 tori:토리 momo:모모
-npx wrangler d1 execute book-club --remote --file=users.local.sql
-
-# 3. 배포
+# 2. 배포
 npm run deploy
 ```
+
+배포한 주소에서 "새 모임 만들기"로 모임을 만들고 초대 링크를 친구들에게 보내면 됩니다. `scripts/users.mjs`로 계정을 직접 만들 수도 있습니다(1번 모임에 들어갑니다).
 
 | 할 일 | 명령 |
 |---|---|
 | 친구 추가 (순번은 맨 뒤) | `node scripts/users.mjs 아이디:이름` 후 `--remote --file=users.local.sql` 실행. 책이 넘어간 직후에 하는 것이 좋습니다(날짜를 정하는 중에 추가하면 그 친구도 골라야 토론일이 정해집니다) |
 | 비밀번호 재발급 | `node scripts/users.mjs --reset 아이디` 후 같은 방법으로 실행 |
 | 내 PC에서 돌리기 | `npm run db:local` → `--local --file=users.local.sql` → `npm run dev` |
+| 모임 나누기 전 버전에서 올리기 | 백업(`npx wrangler d1 export book-club --remote --output=backup.sql`) → `npx wrangler d1 execute book-club --remote --file=migrations/001-teams.sql` → `npm run db:remote` → `npm run deploy` 순서로. 기존 친구들은 1번 모임이 되고 아이디 · 비밀번호 · 기록이 그대로입니다. **배포를 먼저 하면 앱이 멈춥니다** |
 | 예전 버전에서 올리기 | `cycles` 표에 칸 두 개가 늘었습니다: `npx wrangler d1 execute book-club --remote --command "ALTER TABLE cycles ADD COLUMN hero TEXT; ALTER TABLE cycles ADD COLUMN reason TEXT"` |
 | 테스트 | `npm test` |
 
@@ -301,5 +303,7 @@ echo "YES24_API_KEY=발급받은키" > .dev.vars   # 내 PC (.dev.vars 는 git �
 - **알림 세부 설정** — 기기별로 전체 켜기/끄기와 "친구 독서 소식" 끄기, 두 가지만 있습니다.
 - **아침 알림 재시도** — 크론이 하루 실패하면 그날의 전날 · 당일 알림은 건너뜁니다.
 - **나만 보는 메모** — 모든 기록은 모임 친구에게 보입니다(스포일러 가림만 있음).
+- **한 계정으로 여러 모임** — 계정은 모임 하나에만 속합니다. 다른 모임에는 새 계정으로 들어갑니다.
+- **비밀번호 찾기 · 모임 나가기 · 내보내기** — 아직 없습니다. 비밀번호는 운영하는 사람이 `scripts/users.mjs --reset`으로 다시 발급합니다.
 
 코드 안에서 일부러 단순하게 둔 곳(비밀번호 해시 반복 수, 전체 상태를 한 번에 내려주기, 카드 넘김 애니메이션)은 `ponytail:` 주석에 한계와 바꿀 시점을 적어 두었습니다.
