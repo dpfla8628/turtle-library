@@ -1,15 +1,28 @@
 -- 독서토론 앱 스키마. 여러 번 실행해도 안전하다 (IF NOT EXISTS).
 -- 시각은 전부 ms(Date.now()), 날짜는 한국 기준 'YYYY-MM-DD'.
 
+-- 모임 하나 = 팀 하나. 계정은 한 모임에만 속하고, 책·차례·알림은 모임마다 따로 돈다.
+CREATE TABLE IF NOT EXISTS teams (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  invite_hash TEXT UNIQUE,            -- 초대 링크 토큰의 sha256. 새로 만들면 예전 링크는 못 쓴다
+  created_at INTEGER NOT NULL DEFAULT 0
+);
+-- scripts/users.mjs 로 만드는 계정이 들어갈 첫 모임.
+INSERT OR IGNORE INTO teams (id, name) VALUES (1, '거북이 도서관');
+
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
+  team_id INTEGER NOT NULL DEFAULT 1 REFERENCES teams(id),
   username TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   color TEXT NOT NULL DEFAULT 'peach',
-  ord INTEGER NOT NULL,               -- 책 고르는 순번
+  ord INTEGER NOT NULL,               -- 모임 안에서 책 고르는 순번
   pw_hash TEXT NOT NULL,              -- "반복수:salt:hash"
   fails INTEGER NOT NULL DEFAULT 0,
-  locked_until INTEGER NOT NULL DEFAULT 0
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  reset_hash TEXT,                    -- 친구가 만들어 준 비밀번호 재설정 링크 토큰의 sha256 (한 번 쓰면 지운다)
+  reset_expires INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -21,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 -- 책 한 권 = 사이클 하나. title 이 없으면 고르는 중, discussion_date 가 없으면 날짜 정하는 중.
 CREATE TABLE IF NOT EXISTS cycles (
   id INTEGER PRIMARY KEY,
+  team_id INTEGER NOT NULL DEFAULT 1 REFERENCES teams(id),
   picker_id INTEGER NOT NULL REFERENCES users(id),
   title TEXT,
   author TEXT,
@@ -33,8 +47,9 @@ CREATE TABLE IF NOT EXISTS cycles (
   closed INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
--- 열려 있는 사이클은 언제나 하나뿐.
-CREATE UNIQUE INDEX IF NOT EXISTS one_open_cycle ON cycles (closed) WHERE closed = 0;
+-- 열려 있는 사이클은 모임마다 언제나 하나뿐.
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_cycle_per_team ON cycles (team_id) WHERE closed = 0;
+CREATE INDEX IF NOT EXISTS users_by_team ON users (team_id);
 
 CREATE TABLE IF NOT EXISTS availability (
   cycle_id INTEGER NOT NULL REFERENCES cycles(id),

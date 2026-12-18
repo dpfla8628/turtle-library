@@ -150,6 +150,9 @@ legend { font: 14px var(--title); padding: 0; margin-bottom: 6px; }
 .login-art { width: 132px; }
 .login h1 { font-size: 31px; }
 .login .card { width: 100%; text-align: left; margin-top: 22px; }
+.login > .btn.ghost { margin-top: 12px; }
+.login small { color: var(--ink-soft); }
+.copy { width: 100%; font: 13px ui-monospace, monospace; padding: 12px; border: 2px solid var(--line, #e7d9c4); border-radius: 12px; background: #fff; }
 
 /* ---------- 머리말 · 아래 메뉴 ---------- */
 .top { display: flex; justify-content: space-between; align-items: center; padding: calc(12px + env(safe-area-inset-top)) 0 10px; }
